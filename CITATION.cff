@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use this work, please cite the accompanying paper."
+title: "Visibility-based Marching"
+type: software
+authors:
+  - family-names: Ibrahim
+    given-names: Ibrahim
+repository-code: "https://github.com/IbrahimSquared/visibility-based-marching"
+license: Apache-2.0
+preferred-citation:
+  type: article
+  title: "Exact Wavefront Propagation for Globally Optimal One-to-All Path Planning on 2D Cartesian Grids"
+  authors:
+    - family-names: Ibrahim
+      given-names: Ibrahim
+    - family-names: Gillis
+      given-names: Joris
+    - family-names: Decré
+      given-names: Wilm
+    - family-names: Swevers
+      given-names: Jan
+  journal: "IEEE Robotics and Automation Letters"
+  year: 2024
+  volume: 9
+  issue: 11
+  start: 9431
+  end: 9437
+  doi: "10.1109/LRA.2024.3460409"
