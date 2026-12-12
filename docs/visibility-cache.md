@@ -47,9 +47,9 @@ allowing recursive visibility evaluations to add entries safely.
 
 ## Use in the solver
 
-The cache replaces the hash table used by the solver in commit `7aa9581`.
-Visibility calculations, marching order, pivot creation and saved result-file
-formats are unchanged. Console output reports **Cached visibility entries** in
+Commit `bc5b400` replaced the hash table used by the solver in commit `7aa9581`.
+That change preserved visibility calculations, marching order, pivot creation
+and saved result-file formats. Console output reports **Cached visibility entries** in
 place of the hash table's **Load factor**.
 
 The included [`flat_hash_map`](../include/flat_hash_map/flat_hash_map.hpp) and
@@ -71,7 +71,14 @@ These tests compare stored values with a reference map and check updates,
 growth, resets and source-ID limits. They also check that zero values are
 cached and that stored values retain their exact bits.
 
-To compare the solver with the previous hash-table implementation:
+The `solver_corner` test exercises the current diagonal movement rule.
+It checks reachability, parent paths and A* distances across all binary
+3×3 maps and checks segment crossings independently on an 8×8 grid.
+
+To reproduce the historical cache comparison, run the command below
+**from a checkout of `bc5b400`**. The script requires byte-for-byte
+parity. Running it on the current solver against `7aa9581` will fail
+on maps where the diagonal movement rule changes the result.
 
 ```sh
 python3 tests/compare_visibility_cache.py --baseline 7aa9581
