@@ -46,6 +46,8 @@ public:
   inline int getNbOfIterations() const { return nb_of_iterations_; };
 
 private:
+  friend struct SolverCornerTest;
+
   struct CandidateSources {
     std::array<size_t, 8> values{};
     std::uint8_t size = 0;
@@ -71,6 +73,14 @@ private:
   };
 
   void reset();
+  // Both endpoints of a diagonal step are free. Grazing one wall is legal.
+  bool blockedDiagonal(int x, int y, int nextX, int nextY) const {
+    return sharedVisibilityField_->get(x, nextY) < 1 &&
+           sharedVisibilityField_->get(nextX, y) < 1;
+  }
+  bool hasBlockedCorners() const;
+  bool crossesBlockedCorner(int x, int y, int endX, int endY) const;
+
   void reconstructPath(const Node &current, const std::string &methodName);
   inline int indexAt(const size_t x, const size_t y) const {
     return x + y * nx_;
@@ -93,14 +103,16 @@ private:
    */
   inline PotentialDistance
   getPotentialDistance(const CandidateSources &potentialSources,
-                       const int neighbour_x, const int neighbour_y);
+                       const int neighbour_x, const int neighbour_y,
+                       const bool checkCorners);
 
   /*!
    * @brief returns best visible source/distance candidate for speed-field VBM.
    */
   inline PotentialDistance
   getPotentialDistanceSpeedField(const CandidateSources &potentialSources,
-                                 const int neighbour_x, const int neighbour_y);
+                                 const int neighbour_x, const int neighbour_y,
+                                 const bool checkCorners);
 
   /*!
    * @brief returns best source/distance candidate for plain distance function.
@@ -189,8 +201,8 @@ private:
 
   // Neighbours
   // [1 0; 0 1; -1 0; 0 -1; 1 1; -1 1; -1 -1; 1 -1] flattened out
-  const int neighbours_[16] = {1, 0, 0,  1, -1, 0,  0, -1,
-                               1, 1, -1, 1, -1, -1, 1, -1};
+  static constexpr int neighbours_[16] = {
+      1, 0, 0, 1, -1, 0, 0, -1, 1, 1, -1, 1, -1, -1, 1, -1};
   // Dimensions.
   size_t ny_;
   size_t nx_;

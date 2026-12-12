@@ -1,9 +1,12 @@
 #include "solver/solver.hpp"
 
+#include <bit>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <numeric>
+#include <numbers>
 
 namespace vbm {
 
@@ -87,25 +90,60 @@ void Solver::reset() {
   lightSources_.reserve(nx_ * ny_);
 
   visibilityCache_.reset(nx_ * ny_);
-  openSet_.reset();
-
-  // Reserve openSet_
-  std::vector<Node> container;
-  container.reserve(nx_ * ny_);
-  std::priority_queue<Node, std::vector<Node>, std::less<Node>> heap(
-      std::less<Node>(), std::move(container));
-  openSet_ = std::make_unique<std::priority_queue<Node>>(heap);
-
+  openSet_ = std::make_unique<std::priority_queue<Node>>();
   nb_of_iterations_ = 0;
-
 }
 
 /*****************************************************************************/
 /*****************************************************************************/
 /*****************************************************************************/
+// A scan for alternating 2x2 blocks lets long searches skip all further
+// corner checks on maps where no diagonal passage can be blocked.
+bool Solver::hasBlockedCorners() const {
+  const auto &field = *sharedVisibilityField_;
+  for (size_t y = 1; y < ny_; ++y) {
+    for (size_t x = 1; x < nx_; ++x) {
+      const bool a = field(x - 1, y - 1) < 1;
+      if (a != (field(x, y - 1) < 1) && a != (field(x - 1, y) < 1) &&
+          a == (field(x, y) < 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// A center-to-center segment can hit a grid vertex only when both
+// components of its primitive step are odd. Each such step hits exactly
+// one vertex at its midpoint. Check the four cells there, in travel order.
+bool Solver::crossesBlockedCorner(int x, int y, int endX, int endY) const {
+  const int dx = endX - x, dy = endY - y;
+  // The reduced components can both be odd only if dx and dy
+  // contain the same power of two. This also skips axis-aligned rays.
+  if (dx == 0 || std::countr_zero(static_cast<unsigned>(dx)) !=
+                     std::countr_zero(static_cast<unsigned>(dy))) {
+    return false;
+  }
+  const int steps = std::gcd(dx, dy);
+  const int ux = dx / steps, uy = dy / steps;
+  const int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
+  for (int i = 0; i < steps; ++i) {
+    const int a = x + ux / 2, b = y + uy / 2;
+    if (blockedDiagonal(a, b, a + sx, b + sy) &&
+        sharedVisibilityField_->get(a, b) >= 1 &&
+        sharedVisibilityField_->get(a + sx, b + sy) >= 1) {
+      return true;
+    }
+    x += ux;
+    y += uy;
+  }
+  return false;
+}
+
 bool Solver::visibilityBasedSolver() {
   reset();
   auto startTime = std::chrono::high_resolution_clock::now();
+  const bool checkCorners = hasBlockedCorners();
 
   // Init
   double d = 0;
@@ -196,6 +234,12 @@ bool Solver::visibilityBasedSolver() {
         continue;
       }
 
+      // A new pivot could otherwise bypass the source visibility check.
+      if (checkCorners && j >= 8 &&
+          blockedDiagonal(x, y, neighbour_x, neighbour_y) &&
+          sharedVisibilityField_->get(x, y) >= 1) {
+        continue;
+      }
       // in case only 1 source so far, no need to queue potential parents
       if (lightSources_.size() == 1) {
         potentialSources.clear();
@@ -204,7 +248,7 @@ bool Solver::visibilityBasedSolver() {
         queuePotentialSources(potentialSources, neighbour_x, neighbour_y);
       }
       bestPotentialDistance = getPotentialDistanceSpeedField(
-          potentialSources, neighbour_x, neighbour_y);
+          potentialSources, neighbour_x, neighbour_y, checkCorners);
       distance = bestPotentialDistance.distance;
 
       if (distance == std::numeric_limits<double>::infinity()) {
@@ -252,6 +296,12 @@ bool Solver::visibilityBasedSolver() {
 bool Solver::vStarSearch() {
   reset();
   auto startTime = std::chrono::high_resolution_clock::now();
+
+  // Check short V* paths directly. Once enough cells have been expanded
+  // to amortize a map scan, look for blocked corners once per search.
+  // The 1/32 crossover affects work only. Both paths enforce the same rule.
+  size_t scanAfter = nx_ * ny_ / 32 + 1;
+  bool checkCorners = true;
 
   // Init
   double g = 0, h = 0, f = 0;
@@ -351,6 +401,9 @@ bool Solver::vStarSearch() {
 
     openSet_->pop();
 
+    if (scanAfter && --scanAfter == 0) {
+      checkCorners = hasBlockedCorners();
+    }
     // Expand frontline at current & update neighbours
     for (size_t j = 0; j < 16; j += 2) {
       // NOTE those are always positive
@@ -370,6 +423,10 @@ bool Solver::vStarSearch() {
         continue;
       }
 
+      if (checkCorners && j >= 8 &&
+          blockedDiagonal(x, y, neighbour_x, neighbour_y)) {
+        continue;
+      }
       // in case only 1 source so far, no need to queue potential parents
       if (lightSources_.size() == 1) {
         potentialSources.clear();
@@ -377,8 +434,8 @@ bool Solver::vStarSearch() {
       } else {
         queuePotentialSources(potentialSources, neighbour_x, neighbour_y);
       }
-      bestPotentialDistance =
-          getPotentialDistance(potentialSources, neighbour_x, neighbour_y);
+      bestPotentialDistance = getPotentialDistance(
+          potentialSources, neighbour_x, neighbour_y, checkCorners);
       distance = bestPotentialDistance.distance;
 
       if (distance == std::numeric_limits<double>::infinity()) {
@@ -545,8 +602,9 @@ bool Solver::aStarSearch() {
         continue;
       }
 
-      g = gScore_(x, y) + evaluateDistance(x, y, neighbour_x, neighbour_y);
-      if (g >= gScore_(neighbour_x, neighbour_y)) {
+      g = gScore_(x, y) + (j < 8 ? 1.0 : std::numbers::sqrt2);
+      if (g >= gScore_(neighbour_x, neighbour_y) ||
+          (j >= 8 && blockedDiagonal(x, y, neighbour_x, neighbour_y))) {
         continue;
       };
 
@@ -685,27 +743,31 @@ bool Solver::computeDistanceFunction() {
 inline void Solver::queuePotentialSources(CandidateSources &potentialSources,
                                           const int neighbour_x,
                                           const int neighbour_y) const {
-  int potentialSource_x = 0, potentialSource_y = 0;
-  size_t lightSource_num = 0;
   potentialSources.clear();
+  const auto gather = [&](size_t k) {
+    const int x = neighbour_x + neighbours_[k];
+    const int y = neighbour_y + neighbours_[k + 1];
+    if (updated_(x, y)) potentialSources.addUnique(cameFrom_(x, y));
+  };
 
-  // Queue sources from updated neighbours of neighbour.
+  // Preserve source order for ties. All eight offsets are valid in the
+  // interior, where constant offsets also avoid repeating bounds checks.
+  if (neighbour_x > 0 && neighbour_y > 0 &&
+      isValid(neighbour_x + 1, neighbour_y + 1)) {
+    gather(0);
+    gather(2);
+    gather(4);
+    gather(6);
+    gather(8);
+    gather(10);
+    gather(12);
+    gather(14);
+    return;
+  }
   for (size_t k = 0; k < 16; k += 2) {
-    // NOTE those are always positive after the validity check.
-    potentialSource_x = neighbour_x + neighbours_[k];
-    potentialSource_y = neighbour_y + neighbours_[k + 1];
-
-    // Box check. Negative ints convert to large size_t values here and fail.
-    if (!isValid(potentialSource_x, potentialSource_y)) {
-      continue;
+    if (isValid(neighbour_x + neighbours_[k], neighbour_y + neighbours_[k + 1])) {
+      gather(k);
     }
-    if (!updated_(potentialSource_x, potentialSource_y)) {
-      continue;
-    }
-
-    lightSource_num = cameFrom_(potentialSource_x, potentialSource_y);
-    // Pick only unique sources; there can be at most one per neighbouring cell.
-    potentialSources.addUnique(lightSource_num);
   }
 }
 
@@ -714,7 +776,8 @@ inline void Solver::queuePotentialSources(CandidateSources &potentialSources,
 /*****************************************************************************/
 Solver::PotentialDistance
 Solver::getPotentialDistance(const CandidateSources &potentialSources,
-                             const int neighbour_x, const int neighbour_y) {
+                             const int neighbour_x, const int neighbour_y,
+                             const bool checkCorners) {
   PotentialDistance best;
 
   for (std::uint8_t k = 0; k < potentialSources.size; ++k) {
@@ -731,7 +794,9 @@ Solver::getPotentialDistance(const CandidateSources &potentialSources,
     const double distance =
         gScore_(LS_x, LS_y) +
         evaluateDistance(LS_x, LS_y, neighbour_x, neighbour_y);
-    if (distance < best.distance) {
+    if (distance < best.distance &&
+        (!checkCorners ||
+         !crossesBlockedCorner(LS_x, LS_y, neighbour_x, neighbour_y))) {
       best.distance = distance;
       best.source = potentialSource;
     }
@@ -746,7 +811,8 @@ Solver::getPotentialDistance(const CandidateSources &potentialSources,
 Solver::PotentialDistance
 Solver::getPotentialDistanceSpeedField(const CandidateSources &potentialSources,
                                        const int neighbour_x,
-                                       const int neighbour_y) {
+                                       const int neighbour_y,
+                                       const bool checkCorners) {
   PotentialDistance best;
 
   for (std::uint8_t k = 0; k < potentialSources.size; ++k) {
@@ -763,7 +829,9 @@ Solver::getPotentialDistanceSpeedField(const CandidateSources &potentialSources,
     const double distance =
         gScore_(LS_x, LS_y) +
         evaluateDistanceSpeedField(LS_x, LS_y, neighbour_x, neighbour_y);
-    if (distance < best.distance) {
+    if (distance < best.distance &&
+        (!checkCorners ||
+         !crossesBlockedCorner(LS_x, LS_y, neighbour_x, neighbour_y))) {
       best.distance = distance;
       best.source = potentialSource;
     }

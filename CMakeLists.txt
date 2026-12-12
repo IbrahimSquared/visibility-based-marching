@@ -34,4 +34,11 @@ if(BUILD_TESTING)
     set_target_properties(visibility_cache_test PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME visibility_cache COMMAND visibility_cache_test)
+
+    add_executable(solver_corner_test tests/solver_corner_test.cpp
+        src/solver.cpp src/environment.cpp)
+    target_link_libraries(solver_corner_test PRIVATE sfml-graphics)
+    set_target_properties(solver_corner_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    add_test(NAME solver_corner COMMAND solver_corner_test)
 endif()

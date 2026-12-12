@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <type_traits>
 
 namespace vbm {
 
@@ -73,10 +74,15 @@ public:
   }
 
   void reset(const size_t nx, const size_t ny, const T default_value) {
+    const size_t count = nx * ny;
+    // Reuse the solver's numeric grids, but retain construction/destruction
+    // on reset for element types with their own lifetime semantics.
+    if (!std::is_arithmetic_v<T> || !data_ || count != size_) {
+      data_ = std::make_unique<T[]>(count);
+    }
     nx_ = nx;
     ny_ = ny;
-    size_ = nx * ny;
-    data_ = std::make_unique<T[]>(size_);
+    size_ = count;
     for (size_t i = 0; i < size_; ++i) {
       data_[i] = default_value;
     }
