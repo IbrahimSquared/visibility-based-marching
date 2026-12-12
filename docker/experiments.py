@@ -12,7 +12,8 @@ E4  run time vs grid size on empty grids (paper: linear, 0.298 us/cell, R^2 0.99
 
 Usage: experiments.py [--out DIR] [--quick]
 """
-import argparse, json, os, subprocess, sys, tempfile, time
+import argparse, json, math, os, subprocess, sys, tempfile, time
+from fractions import Fraction
 import numpy as np
 from scipy import ndimage
 from PIL import Image
@@ -71,23 +72,86 @@ def msfm(free, s, second, cross, obstacle_speed=1e-3):
 MSFM_VARIANTS = [('MSFM-1st', False, False), ('MSFM-2nd', True, False), ('MSFM-2nd+cross', True, True)]
 
 
+def _frac(v):
+    return Fraction(v).limit_denominator(2)  # path vertices are multiples of 0.5
+
+
+def segment_cells(p, q):
+    """Exact grid traversal: every cell (cx, cy) whose closed unit square
+    [cx, cx+1] x [cy, cy+1] intersects the closed segment p-q.  A segment that
+    passes through a grid vertex touches all four cells around it (single-corner
+    contact); a segment sliding along a grid line touches the cells on both sides."""
+    (x0, y0), (x1, y1) = (_frac(p[0]), _frac(p[1])), (_frac(q[0]), _frac(q[1]))
+    cells = set()
+
+    def rows(ya, yb):  # cy with [cy, cy+1] meeting [ya, yb]
+        return range(math.ceil(min(ya, yb)) - 1, math.floor(max(ya, yb)) + 1)
+    if x0 == x1:
+        for cx in range(math.ceil(x0) - 1, math.floor(x0) + 1):
+            cells.update((cx, cy) for cy in rows(y0, y1))
+        return cells
+    xmin, xmax = min(x0, x1), max(x0, x1)
+    for cx in range(math.ceil(xmin) - 1, math.floor(xmax) + 1):
+        xa, xb = max(xmin, cx), min(xmax, cx + 1)
+        if xa > xb:
+            continue
+        ya = y0 + (y1 - y0) * (xa - x0) / (x1 - x0)
+        yb = y0 + (y1 - y0) * (xb - x0) / (x1 - x0)
+        cells.update((cx, cy) for cy in rows(ya, yb))
+    return cells
+
+
 def anya_compatible(free, path):
-    """Mark free every cell touched by the any-angle path (closed cell squares),
-    i.e. the obstacle cells an Anya path grazes become traversable (paper Sec. V)."""
+    """Mark free every cell touched by the any-angle path (closed cell squares,
+    exact traversal including single-corner contacts), i.e. the obstacle cells an
+    Anya path grazes become traversable (paper Sec. V).  Returns the new map and
+    the number of obstacle cells that were freed."""
     f = free.copy()
     H, W = f.shape
-    for (x0, y0), (x1, y1) in zip(path[:-1], path[1:]):
-        n = int(np.ceil(np.hypot(x1 - x0, y1 - y0) * 8)) + 2
-        t = np.linspace(0, 1, n)
-        xs, ys = x0 + t * (x1 - x0), y0 + t * (y1 - y0)
-        for ox in (0, -1):
-            for oy in (0, -1):
-                # a point on a grid line also touches the cell on the other side
-                cx = np.where(np.abs(xs - np.round(xs)) < 1e-9, np.round(xs) + ox, np.floor(xs)).astype(int)
-                cy = np.where(np.abs(ys - np.round(ys)) < 1e-9, np.round(ys) + oy, np.floor(ys)).astype(int)
-                ok = (cx >= 0) & (cx < W) & (cy >= 0) & (cy < H)
-                f[cy[ok], cx[ok]] = True
-    return f
+    for p, q in zip(path[:-1], path[1:]):
+        for cx, cy in segment_cells(p, q):
+            if 0 <= cx < W and 0 <= cy < H:
+                f[cy, cx] = True
+    return f, int((f & ~free).sum())
+
+
+def path_violations(free, path):
+    """Independent check of an exact path in Anya's model: it may not cross the
+    interior of a blocked cell, slide between two blocked cells, or pass through a
+    grid vertex whose two diagonally touching cells are both blocked (squeezing).
+    Returns the number of violations (0 for a valid path)."""
+    H, W = free.shape
+
+    def blk(cx, cy):
+        return not (0 <= cx < W and 0 <= cy < H and free[cy, cx])
+    bad = 0
+    pts = [(_frac(x), _frac(y)) for x, y in path]
+    for i, ((x0, y0), (x1, y1)) in enumerate(zip(pts[:-1], pts[1:])):
+        first = i == 0
+        # split the segment at every grid-line crossing; test each piece's midpoint
+        ts = {Fraction(0), Fraction(1)}
+        for a0, a1 in ((x0, x1), (y0, y1)):
+            if a0 != a1:
+                for k in range(math.ceil(min(a0, a1)), math.floor(max(a0, a1)) + 1):
+                    ts.add((k - a0) / (a1 - a0))
+        ts = sorted(ts)
+        for ta, tb in zip(ts[:-1], ts[1:]):
+            mx, my = x0 + (x1 - x0) * (ta + tb) / 2, y0 + (y1 - y0) * (ta + tb) / 2
+            fx, fy = mx.denominator == 1, my.denominator == 1  # on a vertical / horizontal grid line
+            cx, cy = math.floor(mx), math.floor(my)
+            if not fx and not fy:
+                bad += blk(cx, cy)
+            elif fx and not fy:
+                bad += blk(cx - 1, cy) and blk(cx, cy)
+            elif fy and not fx:
+                bad += blk(cx, cy - 1) and blk(cx, cy)
+        for t in (ts if first else ts[1:]):  # grid vertices on the segment (shared end points once)
+            vx, vy = x0 + (x1 - x0) * t, y0 + (y1 - y0) * t
+            if vx.denominator == 1 and vy.denominator == 1:
+                vx, vy = int(vx), int(vy)
+                a, b, c, d = blk(vx - 1, vy - 1), blk(vx, vy - 1), blk(vx - 1, vy), blk(vx, vy)
+                bad += (a and d and not b and not c) or (b and c and not a and not d)
+    return bad
 
 
 def pick_points(free, n, seed, min_dist):
@@ -128,10 +192,13 @@ def table_compare(name, free, s, goals, do_msfm=True, do_ac=True):
     d, info = vbm(free, s, repeats=3)
     rows['VBM'] = [float(d[gy, gx]) for gx, gy in goals]
     times = {'VBM_ms': info['median_ms'], 'anya_vg_s': el_anya}
+    viol = [path_violations(free, p) for p in paths]
     if do_ac:
-        ac = []
+        ac, freed, ac_maps = [], [], []
         for (gx, gy), p in zip(goals, paths):
-            dd, _ = vbm(anya_compatible(free, p), s)
+            f_ac, n_freed = anya_compatible(free, p)
+            ac_maps.append(f_ac); freed.append(n_freed)
+            dd, _ = vbm(f_ac, s)
             ac.append(float(dd[gy, gx]))
         rows['VBM-AC'] = ac
     if do_msfm:
@@ -141,8 +208,8 @@ def table_compare(name, free, s, goals, do_msfm=True, do_ac=True):
             times[vname + '_ms'] = el * 1e3
         if do_ac:
             ac = []
-            for (gx, gy), p in zip(goals, paths):
-                T, _ = msfm(anya_compatible(free, p), s, True, True)
+            for (gx, gy), f_ac in zip(goals, ac_maps):
+                T, _ = msfm(f_ac, s, True, True)
                 ac.append(float(T[gy, gx]))
             rows['MSFM-2nd+cross-AC'] = ac
     summary = {}
@@ -152,8 +219,12 @@ def table_compare(name, free, s, goals, do_msfm=True, do_ac=True):
         v = np.array(v)
         summary[k] = {'avg': float(v.mean()), 'pct_err': float((v.mean() - gt.mean()) / gt.mean() * 100),
                       'max_abs_diff': float(np.abs(v - gt).max()), 'min_diff': float((v - gt).min())}
-    return {'map': name, 'size': list(free.shape[::-1]), 'start': s, 'rows': rows,
-            'summary': summary, 'times': times, 'anya_vg': anya_log}
+    out = {'map': name, 'size': list(free.shape[::-1]), 'start': s, 'rows': rows,
+           'summary': summary, 'times': times, 'anya_vg': anya_log, 'path_violations': viol,
+           'all_reachable': bool((gt >= 0).all() and np.isfinite(rows['VBM']).all())}
+    if do_ac:
+        out['ac_freed_cells'] = freed
+    return out
 
 
 def load_movingai(path):
@@ -193,6 +264,9 @@ def fmt_table(t):
     s += ' avg ' + ''.join(f"{t['summary'][k]['avg']:18.3f}" for k in keys) + '\n'
     s += '  %e ' + ''.join(f"{t['summary'][k]['pct_err']:18.3f}" for k in keys) + '\n'
     s += 'times: ' + ', '.join(f'{k}={v:.1f}' for k, v in t['times'].items()) + '\n'
+    if 'ac_freed_cells' in t:
+        s += 'obstacle cells freed for Anya-compatible, per path: ' + ' '.join(map(str, t['ac_freed_cells'])) + '\n'
+    s += f"exact paths: {sum(t['path_violations'])} violations (obstacle crossing / squeezing)\n"
     return s
 
 
@@ -220,6 +294,8 @@ def main():
     R['E2'] = table_compare('AcrosstheCape', free, s, goals)
     t = fmt_table(R['E2']); print(t); text += t
     sm = R['E2']['summary']
+    checks['E2 all goals reachable; exact paths never cross obstacles or squeeze diagonally'] = (
+        R['E2']['all_reachable'] and sum(R['E2']['path_violations']) == 0)
     checks['E2 VBM >= exact any-angle on every path (no shortcut through obstacles)'] = sm['VBM']['min_diff'] > -0.05
     checks['E2 VBM average error < 1% (paper 0.360%)'] = abs(sm['VBM']['pct_err']) < 1.0
     checks['E2 VBM more accurate than every MSFM variant'] = all(
@@ -236,6 +312,8 @@ def main():
         t = fmt_table(tb); print(t); text += t
         checks[f'E3 {img}: VBM within 1% of exact, never shorter by > 0.05 px'] = (
             abs(tb['summary']['VBM']['pct_err']) < 1.0 and tb['summary']['VBM']['min_diff'] > -0.05)
+        checks[f'E3 {img}: all goals reachable; exact paths never cross obstacles or squeeze'] = (
+            tb['all_reachable'] and sum(tb['path_violations']) == 0)
 
     print('[E4] run time vs grid size (empty grid)', flush=True)
     sizes = [100, 200, 400, 800] if a.quick else [100, 158, 251, 398, 631, 1000, 1414, 2000]

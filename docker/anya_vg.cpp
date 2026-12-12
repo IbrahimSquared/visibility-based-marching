@@ -4,9 +4,18 @@
 // Model (same as Anya): blocked cells are closed unit squares, the agent is a
 // point (zero radius), it may touch/slide along obstacle boundaries but may not
 // enter a blocked cell's interior nor squeeze between two blocked cells that
-// only share a corner. Shortest paths in this model bend only at convex
-// obstacle corners, so Dijkstra on the visibility graph {start, goals,
-// convex corners} is exact.
+// only share a corner (the same rule as upstream a0ac857: touching a single
+// obstacle corner is allowed, passing a grid vertex whose two side cells are
+// blocked is not). Shortest paths in this model bend only at convex obstacle
+// corners (grid vertices with exactly one blocked cell around them), so
+// Dijkstra on the visibility graph {start, goals, convex corners} is exact.
+//
+// No squeezing is enforced in two places:
+//  - a vertex where two blocked cells touch diagonally is never a graph
+//    vertex: from either free side it only offers a 90 degree opening, so a
+//    path could bend there only to pass to the other free side;
+//  - lineOfSight() rejects any segment that passes through such a vertex,
+//    whether it crosses it at an angle or slides along a grid line.
 //
 // Input (stdin):  W H
 //                 H lines of W chars, '1' free, '0' blocked (row 0 first)
@@ -62,6 +71,16 @@ static bool lineOfSight(long px, long py, long qx, long qy) {
       }
       if (blk) return false;
       if (std::labs(A - a0) >= std::labs(a1 - a0)) return true;
+      if (b % 2 == 0) {
+        // Sliding along a grid line through the vertex between cells c and
+        // c+s: the free side may not switch, i.e. the two cells touching
+        // only at that vertex may not both be blocked (no squeezing).
+        long r1 = b / 2, r0 = b / 2 - 1;
+        bool squeeze =
+            alongX ? (blocked(c, r0) && blocked(c + s, r1)) || (blocked(c, r1) && blocked(c + s, r0))
+                   : (blocked(r0, c) && blocked(r1, c + s)) || (blocked(r1, c) && blocked(r0, c + s));
+        if (squeeze) return false;
+      }
       c += s;
       A += 2 * s;
     }
@@ -83,6 +102,8 @@ static bool lineOfSight(long px, long py, long qx, long qy) {
     } else if (ly < lx) {
       cy += sy; Y += 2 * sy;
     } else {  // passes exactly through a lattice point
+      // Single-corner contact is allowed; two blocked side cells close the
+      // passage (cells (cx,cy) and (cx+sx,cy+sy) are checked as entered).
       if (blocked(cx + sx, cy) && blocked(cx, cy + sy)) return false;
       cx += sx; cy += sy; X += 2 * sx; Y += 2 * sy;
     }
@@ -109,10 +130,10 @@ int main() {
   const size_t nTerm = vx.size();
   for (int y = 0; y <= H; ++y)
     for (int x = 0; x <= W; ++x) {
-      bool a = blocked(x - 1, y - 1), b = blocked(x, y - 1), c = blocked(x - 1, y), d = blocked(x, y);
-      int s = a + b + c + d;
-      bool diag = (s == 2) && ((a && d) || (b && c));
-      if (s == 1 || diag) { vx.push_back(2 * x); vy.push_back(2 * y); }
+      int s = blocked(x - 1, y - 1) + blocked(x, y - 1) + blocked(x - 1, y) + blocked(x, y);
+      // Convex corners only. Diagonally touching pairs (s == 2) are not
+      // vertices: bending there would squeeze between the two blocked cells.
+      if (s == 1) { vx.push_back(2 * x); vy.push_back(2 * y); }
     }
   const size_t V = vx.size();
   std::fprintf(stderr, "anya_vg: %dx%d grid, %zu vertices (%zu convex corners)\n", W, H, V, V - nTerm);
