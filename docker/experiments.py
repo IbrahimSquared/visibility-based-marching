@@ -59,6 +59,25 @@ def anya(free, s, goals):
     return np.array(dist), paths, el, r.stderr.strip()
 
 
+MSFM_MAPS = []  # one entry per MSFM run: None if its arrival-time map is valid, else the reason
+
+
+def msfm_problem(T, s):
+    """Why T cannot be an arrival-time map from s, or None. Every cell is reachable (obstacles are only
+    slow) and no speed exceeds 1, so T must be finite, 0 at the source, positive elsewhere, and not
+    below the straight-line distance (1 cell of tolerance for the discretization error)."""
+    if not np.isfinite(T).all():
+        return f'{int((~np.isfinite(T)).sum())} cells not finite'
+    if T[s[1], s[0]] != 0:
+        return f'source value {T[s[1], s[0]]} instead of 0'
+    n = int((T <= 0).sum()) - 1
+    if n:
+        return f'{n} cells besides the source not positive'
+    y, x = np.mgrid[:T.shape[0], :T.shape[1]]
+    n = int((T < np.hypot(x - s[0], y - s[1]) - 1).sum())
+    return f'{n} cells below the straight-line distance' if n else None
+
+
 def msfm(free, s, second, cross, obstacle_speed=1e-3):
     H, W = free.shape
     sp, out = os.path.join(TMP, 's.bin'), os.path.join(TMP, 't.bin')
@@ -66,7 +85,9 @@ def msfm(free, s, second, cross, obstacle_speed=1e-3):
     cmd = (f"cd /vbm/docker; msfm_run('{sp}',{W},{H},{s[0]},{s[1]},{int(second)},{int(cross)},'{out}')")
     r = subprocess.run(['octave-cli', '--norc', '--eval', cmd], capture_output=True, text=True, check=True)
     el = json.loads([l for l in r.stdout.splitlines() if l.startswith('{')][-1])['msfm_seconds']
-    return np.fromfile(out).reshape(H, W), el
+    T = np.fromfile(out).reshape(H, W)
+    MSFM_MAPS.append(msfm_problem(T, s))
+    return T, el
 
 
 MSFM_VARIANTS = [('MSFM-1st', False, False), ('MSFM-2nd', True, False), ('MSFM-2nd+cross', True, True)]
@@ -301,6 +322,14 @@ def main():
     checks['E2 VBM more accurate than every MSFM variant'] = all(
         abs(sm['VBM']['pct_err']) < abs(sm[n]['pct_err']) for n, _, _ in MSFM_VARIANTS)
     checks['E2 VBM-AC within 0.5% of exact (paper -0.174%)'] = abs(sm['VBM-AC']['pct_err']) < 0.5
+
+    bad = sorted({m for m in MSFM_MAPS if m})
+    for m in bad:
+        print(f'  invalid MSFM output: {m}')
+    checks[f'MSFM output valid on all {len(MSFM_MAPS)} runs (finite, 0 only at the source, >= straight line)'] = not bad
+    checks['MSFM plausible: E1 max err < 1% of the grid side, E2 average within 5% of exact'] = (
+        all(R['E1'][n]['max_abs_err'] < 0.01 * (301 if a.quick else 501) for n, _, _ in MSFM_VARIANTS)
+        and all(abs(v['pct_err']) < 5 for k, v in sm.items() if k.startswith('MSFM')))
 
     print('[E3] bundled maps', flush=True)
     R['E3'] = []

@@ -50,13 +50,15 @@ cp /tmp/settings.orig config/settings.config
 sed -i 's/^randomSeed=.*/randomSeed=0/; s/^ncols=.*/ncols=300/; s/^nrows=.*/nrows=300/; s/^minWidth=.*/minWidth=20/; s/^maxWidth=.*/maxWidth=50/; s/^minHeight=.*/minHeight=20/; s/^maxHeight=.*/maxHeight=50/; s/^initialFrontline=.*/initialFrontline={0,0}/; s/^target_x=.*/target_x=299/; s/^target_y=.*/target_y=299/' config/settings.config
 # Octave's textscan needs a config without comments/blank lines/spaces in initialFrontline
 sed -i -e '/^#/d' -e '/^ *$/d' -e 's/ *#.*//' -e 's/^initialFrontline={\([0-9]*\), *\([0-9]*\)}/initialFrontline={\1,\2}/' config/settings.config
-# interface_octave.m ignores the exit status of its system('./vbm') call, so
-# the same config is first checked with ./vbm directly.
+# interface_octave.m ignores the exit status of its system('./vbm') call; the
+# shim docker/octave_headless/system.m turns a non-zero status into an error.
+# The same config is also run with ./vbm directly.
 run_vbm results/vbm_octave_config.log
 timeout 1200 octave-cli --norc docker/octave_headless/run_interface.m > results/octave_interface.log 2>&1
 rc=$?
 grep -E "^\[octave\]|error" results/octave_interface.log
 [ $rc -eq 0 ] || fail "octave interface exited with status $rc (log: results/octave_interface.log)"
+grep -qxF "[octave] ./vbm exit status 0" results/octave_interface.log || fail "no successful ./vbm call inside Octave"
 grep -q "interface_octave.m finished" results/octave_interface.log || fail "interface_octave.m did not finish"
 cp /tmp/settings.orig config/settings.config
 

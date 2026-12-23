@@ -208,7 +208,7 @@ Full demo on the merged tree: `RESULT: PASS`, 14/14 checks. Before (bc5b400, 202
 | VBM / MSFM time, 768² | 0.195 s / 0.268 s | 0.064 s / 0.28-0.40 s | 0.054 s / 0.18-0.22 s |
 | Scaling (empty grids 100²-2000²) | 0.298 µs/cell, R² 0.998 | 0.14-0.16 µs/cell, R² 0.991-0.999 | 0.119 µs/cell, R² 0.999, exponent 1.10 |
 
-VBM and exact distances are unchanged on all 34 paths. On these maps `a0ac857` does not change
+VBM and exact distances are unchanged on all 42 paths. On these maps `a0ac857` does not change
 the VBM results. Only the Anya-compatible values move, because more cells are freed. The
 stock `./vbm` on the random 1000x1000 map gives the same V* and A* lengths (1458.48 / 1546.36)
 and the same VBM iterations and sources (760508 / 62). On lab_image_edited, VBM uses 1788 sources
@@ -219,6 +219,31 @@ no-squeezing distance by more than 0.05 px for 151 of 1398 reachable goals (medi
 18.5 px). The README of `a0ac857` describes this: the interpolated visibility can still accept
 segments that enter an occupied cell. On the replication maps the only case remains
 lab_image_edited path 3 (0.014 px).
+
+## Second update after maintainer review (2026-12-23)
+
+The maintainer (comment of 2026-12-21) asked for two more checks and one correction. Upstream `main` is still `a0ac857`.
+
+- **MSFM output is now validated** (`docker/experiments.py`). Before, the MSFM checks only asked that it be less
+  accurate than VBM, which invalid output also satisfies. Two checks are new:
+  - each of the 18 arrival-time maps must be finite, 0 at the source, positive in every other cell, and not below the
+    straight-line distance (1 cell of tolerance);
+  - the error must be plausible: below 1 % of the grid side in free space, and an average within 5 % of the exact
+    length on AcrosstheCape. These limits were set with the earlier results known (0.4 % and 1.9 % at most).
+- **The exit status of `./vbm` inside Octave is checked.** The new shim `docker/octave_headless/system.m` stops with an
+  error when the `system('./vbm')` call of `interface_octave.m` fails, and `docker/run_demo.sh` also requires the line
+  `[octave] ./vbm exit status 0`. `interface_octave.m` itself is not changed.
+- **Correction:** the comparison has 42 paths (12 on AcrosstheCape and 10 on each of the three bundled maps), not 34.
+
+Tests with injected failures (`--quick`):
+
+| Injected failure | Before | Now |
+|---|---|---|
+| MSFM returns -1 everywhere except the source (only `experiments.py` run) | 14/14 checks pass | both new checks fail |
+| `./vbm` exits 1 only when called from Octave (whole demo) | `RESULT: PASS` | `RESULT: FAIL` |
+
+Full demo: `RESULT: PASS`, 16/16 checks. All VBM, MSFM and exact lengths are the same as on 2026-12-12 to the
+printed digits. The scaling fit gave 0.222 µs/cell with R² 0.990 (0.119 and 0.999 before), on a busier host (load about 13).
 
 ## How to reproduce
 
@@ -242,7 +267,7 @@ docker run --rm --cpus=3 --name osrr_vbm -v $PWD/results:/vbm/results \
 - MSFM obstacles get speed 1e-3, as in `fast_marching/new_test.m`. The paper's exact MSFM
   variant and settings are not stated. MSFM runs as an Octave MEX, so its timings are not directly
   comparable to MATLAB's.
-- In 1 of 34 paths (lab_image_edited path 3) VBM is 0.014 px shorter than the exact any-angle
+- In 1 of 42 paths (lab_image_edited path 3) VBM is 0.014 px shorter than the exact any-angle
   value. VBM's interpolated visibility (threshold 0.5) treats grazing an obstacle corner slightly
   differently from Anya's closed-square model. The checks allow 0.05 px. On dense random maps the
   gap can be larger (see the note in the update section).
