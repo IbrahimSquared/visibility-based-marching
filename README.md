@@ -1,6 +1,6 @@
 # Visibility-based Marching (VBM)
 
-[Published paper](https://doi.org/10.1109/LRA.2024.3460409) · [Accepted preprint](https://arxiv.org/abs/2409.11545) · [Quick start](#quick-start) · [Citation](#citation-and-support)
+[Published paper](https://doi.org/10.1109/LRA.2024.3460409) · [Accepted preprint](https://arxiv.org/abs/2409.11545) · [Quick start](#quick-start) · [Docker replication](#docker-replication) · [Citation](#citation-and-support)
 
 Visibility-based marching is an exact wave propagation technique that has an O(n) compute and space complexity. Solves several shortcomings of SOTA marching methods and inherently produces globally optimal paths to all grid points (one-to-all path planning). <br>
 Compared to SOTA marching methods:
@@ -54,6 +54,27 @@ Run from the repository root.
 
 With the supplied output settings, the run writes
 `output/visibilityBasedSolver.png`.
+
+## Docker replication
+
+An independent replication of the paper's experiments is available through
+Docker, contributed by [Enric Cervera](https://github.com/ecervera).
+
+The replication includes free-space exactness tests, comparisons against an
+exact any-angle visibility graph and Multistencil Fast Marching (MSFM),
+runtime scaling experiments, and headless Octave visualizations.
+
+From the repository root, build and run the replication.
+
+```sh
+docker build -t vbm-demo .
+docker run --rm --cpus=3 -v "$PWD/results:/vbm/results" vbm-demo
+```
+
+Results, plots, and logs are saved in `results/`.
+
+See the [replication report](docker/REPLICATION_LOG.md) for the experimental
+methodology, numerical results, and limitations.
 
 ## Citation and support
 
